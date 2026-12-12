@@ -256,6 +256,7 @@ const STORAGE_KEY = "younis_gemini_api_key";
 const AUDIO_CACHE_KEY = "younis_audio_cache_v3";
 const CARD_CACHE_KEY = "younis_card_cache_v2";
 const THINKING_KEY = "younis_thinking_ok";
+const TTS_CHOICE_KEY = "younis_tts_choice";
 const WARMUP_WORKERS = 3;
 const BTN_SAY = "🔊 اسمع المعلمة";
 
@@ -561,7 +562,7 @@ async function runAnalyze() {
   try {
     if (cachedCard && Array.isArray(cachedCard.items) && cachedCard.items.length) {
       const withThumbCached = await renderCards(cachedCard.items);
-      warmUpAudio(cachedCard.items);
+      /* warm-up متوقف مؤقتًا عشان حدود الطلبات */
       resetBtn.hidden = false;
       statusBox.textContent = "🎉 " + cachedCard.items.length + " كلمة، وفيهم صور " + withThumbCached + " (من غير انتظار).";
       return;
@@ -648,7 +649,7 @@ async function runAnalyze() {
 
     saveCardCache(ck, items);
     const withThumb = await renderCards(items);
-    warmUpAudio(items);
+    /* warm-up متوقف مؤقتًا عشان حدود الطلبات */
     resetBtn.hidden = false;
     statusBox.textContent = "🎉 " + items.length + " كلمة، وفيهم صور " + withThumb + "، في " + ((Date.now() - t0) / 1000).toFixed(1) + " ثانية.";
   } catch (err) {
@@ -720,9 +721,13 @@ function audioBlobFromBase64(b64) {
   return isWav ? new Blob([bytes], { type: "audio/wav" }) : pcm16ToWavBlob(bytes, 24000, 1, 16);
 }
 
-function ttsSupportsStyle(model) {
-  return /^gemini-3\.8/i.test(model);
-}
+const TTS_ATTEMPTS = [
+  { model: "gemini-3.8-flash-tts", style: true, newVoice: true, via: "generate" },
+  { model: "gemini-3.8-flash-tts", style: true, newVoice: false, via: "generate" },
+  { model: "gemini-3.8-flash-tts", style: false, newVoice: true, via: "generate" },
+  { model: "gemini-3.8-flash-tts", style: true, newVoice: true, via: "interactions" },
+  { model: "gemini-2.5-flash-preview-tts", style: false, newVoice: false, via: "generate" }
+];
 
 function ttsVoiceConfig(useNewShape) {
   return useNewShape
@@ -730,59 +735,55 @@ function ttsVoiceConfig(useNewShape) {
     : { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } };
 }
 
-function ttsPlans(model) {
-  if (ttsSupportsStyle(model)) {
-    return [
-      { style: true, newVoice: true },
-      { style: true, newVoice: false },
-      { style: false, newVoice: true },
-      { style: false, newVoice: false }
-    ];
-  }
-  return [{ style: false, newVoice: false }];
+function loadTtsChoice() {
+  try {
+    const raw = localStorage.getItem(TTS_CHOICE_KEY);
+    if (raw === null) return -1;
+    const i = parseInt(raw, 10);
+    return Number.isInteger(i) && TTS_ATTEMPTS[i] ? i : -1;
+  } catch (e) { return -1; }
 }
 
-async function ttsGenerateContent(apiKey, model, spokenText) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  let lastErr = null;
-
-  for (const plan of ttsPlans(model)) {
-    const part = plan.style
-      ? { text: spokenText, speechMetadata: { style: TTS_STYLE } }
-      : { text: spokenText };
-
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [part] }],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: ttsVoiceConfig(plan.newVoice)
-        }
-      })
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      lastErr = new Error(friendlyError(response.status, data.error?.message || data.message));
-      continue;
-    }
-
-    const parts = data.candidates?.[0]?.content?.parts || [];
-    for (const p of parts) {
-      const b64 = p.inlineData?.data || p.inline_data?.data;
-      if (b64) return audioBlobFromBase64(b64);
-    }
-    lastErr = new Error("ملقيناش صوت.");
-  }
-
-  throw lastErr || new Error("ملقيناش صوت.");
+function saveTtsChoice(i) {
+  try { localStorage.setItem(TTS_CHOICE_KEY, String(i)); } catch (e) {}
 }
 
-async function ttsInteractions(apiKey, model, spokenText) {
+function clearTtsChoice() {
+  try { localStorage.removeItem(TTS_CHOICE_KEY); } catch (e) {}
+}
+
+async function runTtsGenerate(attempt, apiKey, spokenText) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${attempt.model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const part = attempt.style
+    ? { text: spokenText, speechMetadata: { style: TTS_STYLE } }
+    : { text: spokenText };
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [part] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: ttsVoiceConfig(attempt.newVoice)
+      }
+    })
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(friendlyError(response.status, data.error?.message || data.message));
+
+  const parts = data.candidates?.[0]?.content?.parts || [];
+  for (const p of parts) {
+    const b64 = p.inlineData?.data || p.inline_data?.data;
+    if (b64) return audioBlobFromBase64(b64);
+  }
+  throw new Error("ملقيناش صوت.");
+}
+
+async function runTtsInteractions(attempt, apiKey, spokenText) {
   const textBlock = { type: "text", text: spokenText };
-  if (ttsSupportsStyle(model)) {
+  if (attempt.style) {
     textBlock.annotations = [{ type: "speech_metadata", style: TTS_STYLE }];
   }
 
@@ -790,7 +791,7 @@ async function ttsInteractions(apiKey, model, spokenText) {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify({
-      model: model,
+      model: attempt.model,
       input: [{ type: "user_input", content: [textBlock] }],
       response_format: { type: "audio" },
       generation_config: { speech_config: [{ voice: TTS_VOICE }] }
@@ -813,6 +814,12 @@ async function ttsInteractions(apiKey, model, spokenText) {
   return audioBlobFromBase64(audioBase64);
 }
 
+function runTtsAttempt(attempt, apiKey, spokenText) {
+  return attempt.via === "interactions"
+    ? runTtsInteractions(attempt, apiKey, spokenText)
+    : runTtsGenerate(attempt, apiKey, spokenText);
+}
+
 async function generateTeacherVoice(word, sound) {
   const apiKey = getKey();
   if (!apiKey) throw new Error("أدخل مفتاح Gemini API أولاً.");
@@ -821,14 +828,22 @@ async function generateTeacherVoice(word, sound) {
   const spokenText = lead
     ? `${lead}... ${word}... ${word}... ${word}.`
     : `${word}... ${word}... ${word}.`;
-  let lastErr = null;
 
-  for (const model of TTS_MODELS) {
+  const known = loadTtsChoice();
+  if (known >= 0) {
     try {
-      return await ttsGenerateContent(apiKey, model, spokenText);
-    } catch (e) { lastErr = e; }
+      return await runTtsAttempt(TTS_ATTEMPTS[known], apiKey, spokenText);
+    } catch (e) {
+      clearTtsChoice();
+    }
+  }
+
+  let lastErr = null;
+  for (let i = 0; i < TTS_ATTEMPTS.length; i++) {
     try {
-      return await ttsInteractions(apiKey, model, spokenText);
+      const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, spokenText);
+      saveTtsChoice(i);
+      return blob;
     } catch (e) { lastErr = e; }
   }
   throw lastErr || new Error("صوت Gemini مش راضي يشتغل.");
