@@ -253,8 +253,8 @@ const MAX_IMAGE_SIDE_CAM = 640;   // لصور الكاميرا: أسرع بكت�
 const MAX_ITEMS = 40;
 const SHOW_EMOJI = false;         // الإيموجي مش دقيق، فمقفول. خليها true لو عايزه
 const STORAGE_KEY = "younis_gemini_api_key";
-const AUDIO_CACHE_KEY = "younis_audio_cache_v2";
-const CARD_CACHE_KEY = "younis_card_cache_v1";
+const AUDIO_CACHE_KEY = "younis_audio_cache_v3";
+const CARD_CACHE_KEY = "younis_card_cache_v2";
 const THINKING_KEY = "younis_thinking_ok";
 const WARMUP_WORKERS = 3;
 const BTN_SAY = "🔊 اسمع المعلمة";
@@ -297,13 +297,13 @@ function blobToDataUrl(blob) {
   });
 }
 
-async function getAudioUrl(word) {
+async function getAudioUrl(word, sound) {
   if (speechCache.has(word)) return speechCache.get(word);
   if (audioStore[word]) {
     speechCache.set(word, audioStore[word]);
     return audioStore[word];
   }
-  const blob = await generateTeacherVoice(word);
+  const blob = await generateTeacherVoice(word, sound);
   const dataUrl = await blobToDataUrl(blob);
   audioStore[word] = dataUrl;
   persistAudio();
@@ -561,7 +561,7 @@ async function runAnalyze() {
   try {
     if (cachedCard && Array.isArray(cachedCard.items) && cachedCard.items.length) {
       const withThumbCached = await renderCards(cachedCard.items);
-      warmUpAudio(cachedCard.items.map(it => it.english));
+      warmUpAudio(cachedCard.items);
       resetBtn.hidden = false;
       statusBox.textContent = "🎉 " + cachedCard.items.length + " كلمة، وفيهم صور " + withThumbCached + " (من غير انتظار).";
       return;
@@ -578,6 +578,7 @@ async function runAnalyze() {
 - أمثلة: Iron مع صورة حديد أو مسمار = حديد (مش مكواة). Iron مع صورة مكواة = مكواة.
 - Plug = قابس. Ink = حبر. Island = جزيرة. Cow = بقرة.
 - متكررش نفس الكلمة.
+- sound: صوت أول حرف في الكلمة زي ما بنعلّمه للأطفال، مكتوب بالحروف الإنجليزية اللي بتوضح النطق. أمثلة: Apple → ah، Ball → buh، Cat → kuh، Dog → duh، Nest → nuh، Tiger → tuh.
 - box_2d: مكان الشيء نفسه في الصورة، يعني الرسمة أو الصورة اللي بتوضح الكلمة، مش الكلمة المكتوبة.
 - لو الكلمة المكتوبة ليها رسمة أو صورة جنبها، حط المربع حوالين الرسمة دي لوحدها، من غير الكلمة.
 - لو مفيش أي رسمة أو صورة في الصفحة، ساعتها بس حط المربع حوالين الكلمة المكتوبة.
@@ -609,6 +610,7 @@ async function runAnalyze() {
                   properties: {
                     english: { type: "STRING" },
                     arabic: { type: "STRING" },
+                    sound: { type: "STRING" },
                     box_2d: {
                       type: "ARRAY",
                       items: { type: "NUMBER" },
@@ -616,7 +618,7 @@ async function runAnalyze() {
                       maxItems: 4
                     }
                   },
-                  required: ["english", "arabic", "box_2d"]
+                  required: ["english", "arabic", "sound", "box_2d"]
                 }
               }
             },
@@ -646,7 +648,7 @@ async function runAnalyze() {
 
     saveCardCache(ck, items);
     const withThumb = await renderCards(items);
-    warmUpAudio(items.map(it => it.english));
+    warmUpAudio(items);
     resetBtn.hidden = false;
     statusBox.textContent = "🎉 " + items.length + " كلمة، وفيهم صور " + withThumb + "، في " + ((Date.now() - t0) / 1000).toFixed(1) + " ثانية.";
   } catch (err) {
@@ -811,11 +813,14 @@ async function ttsInteractions(apiKey, model, spokenText) {
   return audioBlobFromBase64(audioBase64);
 }
 
-async function generateTeacherVoice(word) {
+async function generateTeacherVoice(word, sound) {
   const apiKey = getKey();
   if (!apiKey) throw new Error("أدخل مفتاح Gemini API أولاً.");
 
-  const spokenText = `${word}... ${word}... ${word}.`;
+  const lead = (sound || "").trim();
+  const spokenText = lead
+    ? `${lead}... ${word}... ${word}... ${word}.`
+    : `${word}... ${word}... ${word}.`;
   let lastErr = null;
 
   for (const model of TTS_MODELS) {
@@ -861,18 +866,18 @@ async function speakLocally(word) {
   }
 }
 
-async function warmUpAudio(words) {
-  const queue = words.filter(w => w && !speechCache.has(w) && !audioStore[w]);
+async function warmUpAudio(items) {
+  const queue = (items || []).filter(it => it && it.english && !speechCache.has(it.english) && !audioStore[it.english]);
   const workers = Array.from({ length: WARMUP_WORKERS }, async () => {
     while (queue.length) {
-      const w = queue.shift();
-      try { await getAudioUrl(w); } catch (e) { /* هنجرب تاني لما يدوس */ }
+      const it = queue.shift();
+      try { await getAudioUrl(it.english, it.sound); } catch (e) { /* هنجرب تاني لما يدوس */ }
     }
   });
   await Promise.all(workers);
 }
 
-async function speak(word, button) {
+async function speak(word, sound, button) {
   stopCurrentAudio();
   button.disabled = true;
   currentButton = button;
@@ -912,7 +917,7 @@ async function speak(word, button) {
   let teacherUrl = null;
   let ttsError = "";
   try {
-    teacherUrl = await getAudioUrl(word);
+    teacherUrl = await getAudioUrl(word, sound);
   } catch (e) {
     teacherUrl = null;
     ttsError = (e && e.message) ? String(e.message) : "خطأ غير معروف";
@@ -1049,7 +1054,7 @@ async function renderCards(items) {
     card.append(english, arabic, sayBtn);
     card.addEventListener("click", () => {
       card.classList.add("active");
-      speak(item.english, sayBtn).finally(() => card.classList.remove("active"));
+      speak(item.english, item.sound, sayBtn).finally(() => card.classList.remove("active"));
     });
 
     cards.append(card);
