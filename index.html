@@ -718,20 +718,78 @@ function audioBlobFromBase64(b64) {
   return isWav ? new Blob([bytes], { type: "audio/wav" }) : pcm16ToWavBlob(bytes, 24000, 1, 16);
 }
 
+function ttsSupportsStyle(model) {
+  return /^gemini-3\.8/i.test(model);
+}
+
+function ttsVoiceConfig(useNewShape) {
+  return useNewShape
+    ? { voiceConfig: { voice: TTS_VOICE } }
+    : { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } };
+}
+
+function ttsPlans(model) {
+  if (ttsSupportsStyle(model)) {
+    return [
+      { style: true, newVoice: true },
+      { style: true, newVoice: false },
+      { style: false, newVoice: true },
+      { style: false, newVoice: false }
+    ];
+  }
+  return [{ style: false, newVoice: false }];
+}
+
+async function ttsGenerateContent(apiKey, model, spokenText) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  let lastErr = null;
+
+  for (const plan of ttsPlans(model)) {
+    const part = plan.style
+      ? { text: spokenText, speechMetadata: { style: TTS_STYLE } }
+      : { text: spokenText };
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [part] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: ttsVoiceConfig(plan.newVoice)
+        }
+      })
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      lastErr = new Error(friendlyError(response.status, data.error?.message || data.message));
+      continue;
+    }
+
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    for (const p of parts) {
+      const b64 = p.inlineData?.data || p.inline_data?.data;
+      if (b64) return audioBlobFromBase64(b64);
+    }
+    lastErr = new Error("ملقيناش صوت.");
+  }
+
+  throw lastErr || new Error("ملقيناش صوت.");
+}
+
 async function ttsInteractions(apiKey, model, spokenText) {
+  const textBlock = { type: "text", text: spokenText };
+  if (ttsSupportsStyle(model)) {
+    textBlock.annotations = [{ type: "speech_metadata", style: TTS_STYLE }];
+  }
+
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
     body: JSON.stringify({
       model: model,
-      input: [{
-        type: "user_input",
-        content: [{
-          type: "text",
-          text: spokenText,
-          annotations: [{ type: "speech_metadata", style: TTS_STYLE }]
-        }]
-      }],
+      input: [{ type: "user_input", content: [textBlock] }],
       response_format: { type: "audio" },
       generation_config: { speech_config: [{ voice: TTS_VOICE }] }
     })
@@ -751,44 +809,6 @@ async function ttsInteractions(apiKey, model, spokenText) {
   }
   if (!audioBase64) throw new Error("ملقيناش صوت.");
   return audioBlobFromBase64(audioBase64);
-}
-
-async function ttsGenerateContent(apiKey, model, spokenText) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const buildBody = (withStyle) => ({
-    contents: [{
-      role: "user",
-      parts: [withStyle
-        ? { text: spokenText, speechMetadata: { style: TTS_STYLE } }
-        : { text: spokenText }]
-    }],
-    generationConfig: {
-      responseModalities: ["AUDIO"],
-      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } }
-    }
-  });
-
-  let lastErr = null;
-  for (const withStyle of [true, false]) {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildBody(withStyle))
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      lastErr = new Error(friendlyError(response.status, data.error?.message || data.message));
-      continue;
-    }
-    const parts = data.candidates?.[0]?.content?.parts || [];
-    for (const part of parts) {
-      const b64 = part.inlineData?.data || part.inline_data?.data;
-      if (b64) return audioBlobFromBase64(b64);
-    }
-    lastErr = new Error("ملقيناش صوت.");
-  }
-  throw lastErr || new Error("ملقيناش صوت.");
 }
 
 async function generateTeacherVoice(word) {
