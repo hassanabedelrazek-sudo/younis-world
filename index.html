@@ -1129,23 +1129,35 @@ function shuffleArr(arr) {
   return a;
 }
 
-async function playPhrase(text) {
+async function getPhraseUrl(text) {
   const key = String(text || "").trim();
-  if (!key) return;
+  if (!key) return null;
+  if (phraseCache.has(key)) return phraseCache.get(key);
   try {
-    let url = phraseCache.get(key);
-    if (!url) {
-      const blob = await ttsBlob(key);
-      url = URL.createObjectURL(blob);
-      phraseCache.set(key, url);
-    }
+    const blob = await ttsBlob(key);
+    const url = URL.createObjectURL(blob);
+    phraseCache.set(key, url);
+    return url;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function playUrl(url) {
+  if (!url) return;
+  try {
     stopCurrentAudio();
     const audio = new Audio(url);
     currentAudio = audio;
     await audio.play();
   } catch (e) {
-    // لو الصوت مش راضي يشتغل، اللعبة تكمل من غير صوت
+    // لو التشغيل اترفض نكمل من غيره
   }
+}
+
+async function playPhrase(text) {
+  const url = await getPhraseUrl(text);
+  await playUrl(url);
 }
 
 function updateScore() {
@@ -1162,6 +1174,7 @@ async function startGame() {
   gameStars = 0;
   updateScore();
   gameStartBtn.hidden = true;
+  getPhraseUrl("Yes! Well done!");   // نجهّز صوت المدح في الخلفية
   await nextRound();
 }
 
@@ -1170,11 +1183,16 @@ async function nextRound() {
   gameRound++;
   gameLocked = false;
   gameChoices.replaceChildren();
+  gamePrompt.textContent = "استنى لحظة…";
 
   const picks = shuffleArr(gamePool).slice(0, 3);
   gameTarget = picks[Math.floor(Math.random() * picks.length)];
-  gamePrompt.textContent = "فين الـ " + gameTarget.english + "؟";
+  const question = "Where is the " + gameTarget.english + "?";
 
+  // نجهّز الصوت الأول، وبعدها نطلّع الصور — عشان الصوت والصورة يبقوا مع بعض
+  const questionUrl = await getPhraseUrl(question);
+
+  gamePrompt.textContent = "فين الـ " + gameTarget.english + "؟";
   picks.forEach(it => {
     const btn = document.createElement("button");
     btn.type = "button";
@@ -1187,7 +1205,7 @@ async function nextRound() {
     gameChoices.append(btn);
   });
 
-  await playPhrase("Where is the " + gameTarget.english + "?");
+  playUrl(questionUrl);
 }
 
 async function pickChoice(btn, it) {
@@ -1198,7 +1216,7 @@ async function pickChoice(btn, it) {
     gameStars++;
     updateScore();
     await playPhrase("Yes! Well done!");
-    setTimeout(() => { nextRound(); }, 700);
+    setTimeout(() => { nextRound(); }, 500);
   } else {
     btn.classList.add("wrong");
     btn.disabled = true;
