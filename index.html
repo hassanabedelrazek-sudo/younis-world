@@ -786,7 +786,11 @@ async function runTtsGenerate(attempt, apiKey, spokenText) {
   });
 
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(friendlyError(response.status, data.error?.message || data.message));
+  if (!response.ok) {
+    const err = new Error(friendlyError(response.status, data.error?.message || data.message));
+    err.status = response.status;
+    throw err;
+  }
 
   const parts = data.candidates?.[0]?.content?.parts || [];
   for (const p of parts) {
@@ -814,7 +818,11 @@ async function runTtsInteractions(attempt, apiKey, spokenText) {
   });
 
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(friendlyError(response.status, data.error?.message || data.message));
+  if (!response.ok) {
+    const err = new Error(friendlyError(response.status, data.error?.message || data.message));
+    err.status = response.status;
+    throw err;
+  }
 
   let audioBase64 = data.output_audio?.data || "";
   if (!audioBase64 && Array.isArray(data.steps)) {
@@ -835,6 +843,10 @@ function runTtsAttempt(attempt, apiKey, spokenText) {
     : runTtsGenerate(attempt, apiKey, spokenText);
 }
 
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
 async function ttsBlob(text) {
   const apiKey = getKey();
   if (!apiKey) throw new Error("أدخل مفتاح Gemini API أولاً.");
@@ -850,11 +862,20 @@ async function ttsBlob(text) {
 
   let lastErr = null;
   for (let i = 0; i < TTS_ATTEMPTS.length; i++) {
-    try {
-      const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, text);
-      saveTtsChoice(i);
-      return blob;
-    } catch (e) { lastErr = e; }
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, text);
+        saveTtsChoice(i);
+        return blob;
+      } catch (e) {
+        lastErr = e;
+        if (e && e.status === 429 && tries < 2) {
+          await sleep(5000 * (tries + 1));   // المفتاح زحم: نستنى ونحاول تاني
+          continue;
+        }
+        break;
+      }
+    }
   }
   throw lastErr || new Error("صوت Gemini مش راضي يشتغل.");
 }
@@ -1205,7 +1226,11 @@ async function nextRound() {
 
   // نجهّز الصوت الأول، وبعدها نطلّع الصور — عشان الصوت والصورة يبقوا مع بعض
   lastPhraseError = "";
-  const questionUrl = await getPhraseUrl(question);
+  let questionUrl = await getPhraseUrl(question);
+  if (!questionUrl) {
+    // لو صوت السؤال ما جاهزش، نشغّل صوت الكلمة نفسها (نفس الصوت المحفوظ بتاع البطاقة)
+    try { questionUrl = await getAudioUrl(gameTarget.english, gameTarget.sound); } catch (e) {}
+  }
   gameNote.textContent = questionUrl ? "" : "⚠️ الصوت مش راضي يشتغل: " + lastPhraseError;
 
   gamePrompt.textContent = "فين الـ " + gameTarget.english + "؟";
