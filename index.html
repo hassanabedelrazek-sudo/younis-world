@@ -244,6 +244,7 @@ const VISION_MODELS_FAST = [       // لصور الكاميرا: الأسرع ا
 ];
 const TTS_MODELS = [               // بيجربهم بالترتيب
   "gemini-3.8-flash-tts",
+  "gemini-3.8-flash-lite-tts",
   "gemini-2.5-flash-preview-tts"
 ];
 const TTS_VOICE = "Leda";
@@ -876,10 +877,12 @@ async function speak(word, button) {
   // 2) مفيش صوت متحفظ: نجهّز صوت المعلمة من جيميناي ونستنى عليه (مش صوت المتصفح)
   button.textContent = "🔊 بجهّز صوت المعلمة";
   let teacherUrl = null;
+  let ttsError = "";
   try {
     teacherUrl = await getAudioUrl(word);
   } catch (e) {
     teacherUrl = null;
+    ttsError = (e && e.message) ? String(e.message) : "خطأ غير معروف";
   }
 
   if (teacherUrl) {
@@ -912,7 +915,7 @@ async function speak(word, button) {
 
   // 3) آخر حل بس: صوت المتصفح
   button.textContent = "🔊 جاري التشغيل";
-  statusBox.textContent = "⚠️ صوت المعلمة مش راضي يشتغل، هستخدم صوت المتصفح مؤقتًا.";
+  statusBox.textContent = "⚠️ صوت المعلمة مش راضي يشتغل (" + ttsError + ") — هستخدم صوت المتصفح مؤقتًا.";
   try {
     await speakLocally(word);
   } catch (e) {
