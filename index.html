@@ -759,7 +759,7 @@ async function ttsGenerateContent(apiKey, model, spokenText) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: TTS_STYLE + "\n\n" + spokenText }] }],
+      contents: [{ parts: [{ text: spokenText }] }],
       generationConfig: {
         responseModalities: ["AUDIO"],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } }
@@ -782,7 +782,7 @@ async function generateTeacherVoice(word) {
   const apiKey = getKey();
   if (!apiKey) throw new Error("أدخل مفتاح Gemini API أولاً.");
 
-  const spokenText = `${word}. ${word}. ${word}.`;
+  const spokenText = `${word}... ${word}... ${word}.`;
   let lastErr = null;
 
   for (const model of TTS_MODELS) {
