@@ -909,24 +909,37 @@ function pickEnglishVoice() {
   return en.find(v => /en[-_]US/i.test(v.lang)) || en[0] || null;
 }
 
-async function speakLocally(word) {
-  if (!("speechSynthesis" in window)) throw new Error("المتصفح مش بيدعم الصوت.");
-  const voice = pickEnglishVoice();
+function localSay(text, rate) {
+  return new Promise((resolve, reject) => {
+    const u = new SpeechSynthesisUtterance(text);
+    const voice = pickEnglishVoice();
+    u.lang = "en-US";
+    if (voice) u.voice = voice;
+    u.rate = rate || 0.6;
+    u.pitch = 1.05;
+    u.volume = 1;
+    u.onend = resolve;
+    u.onerror = () => reject(new Error("تعذر تشغيل الصوت."));
+    speechSynthesis.speak(u);
+  });
+}
 
+async function speakLocally(word, sound) {
+  if (!("speechSynthesis" in window)) throw new Error("المتصفح مش بيدعم الصوت.");
+  const lead = (sound || "").trim();
+  if (lead) {
+    await localSay(lead, 0.6);
+    await new Promise(r => setTimeout(r, 200));
+  }
   for (let i = 0; i < 3; i++) {
-    await new Promise((resolve, reject) => {
-      const u = new SpeechSynthesisUtterance(word);
-      u.lang = "en-US";
-      if (voice) u.voice = voice;
-      u.rate = 0.6;
-      u.pitch = 1.05;
-      u.volume = 1;
-      u.onend = resolve;
-      u.onerror = () => reject(new Error("تعذر تشغيل الصوت."));
-      speechSynthesis.speak(u);
-    });
+    await localSay(word, 0.6);
     await new Promise(r => setTimeout(r, 320));
   }
+}
+
+async function speakLocalSentence(text) {
+  if (!("speechSynthesis" in window)) return;
+  try { await localSay(text, 0.85); } catch (e) {}
 }
 
 async function warmUpAudio(items) {
@@ -1016,9 +1029,11 @@ async function speak(word, sound, button) {
 
   // 3) آخر حل بس: صوت المتصفح
   button.textContent = "🔊 جاري التشغيل";
-  statusBox.textContent = "⚠️ صوت المعلمة مش راضي يشتغل (" + ttsError + ") — هستخدم صوت المتصفح مؤقتًا.";
+  statusBox.textContent = (ttsError.indexOf("429") >= 0)
+    ? "⚠️ صوت المعلمة مش متاح دلوقتي (حد المفتاح خلص) — هستخدم صوت التليفون."
+    : "⚠️ صوت المعلمة مش راضي يشتغل — هستخدم صوت التليفون. (" + ttsError.slice(0, 70) + ")";
   try {
-    await speakLocally(word);
+    await speakLocally(word, sound);
   } catch (e) {
     statusBox.textContent = "⚠️ تعذر تشغيل الصوت.";
   } finally {
@@ -1256,9 +1271,11 @@ async function nextRound() {
       try { questionUrl = await getAudioUrl(gameTarget.english, gameTarget.sound); } catch (e) {}
     }
     if (questionUrl) {
+      gameNote.textContent = "";
       playUrl(questionUrl);
     } else {
-      gameNote.textContent = "⚠️ الصوت مش راضي يشتغل: " + lastPhraseError;
+      gameNote.textContent = "🔈 صوت التليفون مؤقتًا لحد ما صوت المعلمة يرجع.";
+      speakLocalSentence(question);
     }
   })();
 }
