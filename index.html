@@ -873,8 +873,46 @@ async function speak(word, button) {
     }
   }
 
-  // 2) مفيش صوت متحفظ: ننطق فورًا بصوت المتصفح من غير أي انتظار
+  // 2) مفيش صوت متحفظ: نجهّز صوت المعلمة من جيميناي ونستنى عليه (مش صوت المتصفح)
+  button.textContent = "🔊 بجهّز صوت المعلمة";
+  let teacherUrl = null;
+  try {
+    teacherUrl = await getAudioUrl(word);
+  } catch (e) {
+    teacherUrl = null;
+  }
+
+  if (teacherUrl) {
+    try {
+      const audio = new Audio(teacherUrl);
+      currentAudio = audio;
+      button.textContent = "🔊 جاري تشغيل المعلمة";
+      audio.onended = () => {
+        if (currentAudio === audio) {
+          button.textContent = BTN_SAY;
+          button.disabled = false;
+          currentAudio = null;
+          currentButton = null;
+        }
+      };
+      audio.onerror = () => {
+        if (currentAudio === audio) {
+          button.textContent = BTN_SAY;
+          button.disabled = false;
+          currentAudio = null;
+          currentButton = null;
+        }
+      };
+      await audio.play();
+      return;
+    } catch (e) {
+      // لو المتصفح رفض التشغيل نفسه، نكمل بصوت المتصفح
+    }
+  }
+
+  // 3) آخر حل بس: صوت المتصفح
   button.textContent = "🔊 جاري التشغيل";
+  statusBox.textContent = "⚠️ صوت المعلمة مش راضي يشتغل، هستخدم صوت المتصفح مؤقتًا.";
   try {
     await speakLocally(word);
   } catch (e) {
@@ -887,9 +925,6 @@ async function speak(word, button) {
       currentAudio = null;
     }
   }
-
-  // 3) ونجهّز صوت جيميناي في الخلفية للمرة الجاية
-  getAudioUrl(word).catch(() => {});
 }
 
 /* ---------- عرض البطاقات ---------- */
