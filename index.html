@@ -455,7 +455,7 @@ function friendlyError(status, message) {
   if (status === 400 && /API key/i.test(message || "")) return "المفتاح مش صح. راجع المفتاح من جديد.";
   if (status === 403) return "المفتاح مش مسموح له بالموديل ده، أو الحساب مقفول.";
   if (status === 404) return "اسم الموديل مش متاح لحسابك. جرّب تغيّر الاسم في VISION_MODELS أول الكود.";
-  if (status === 429) return "الطلبات كتير على المفتاح. استنى دقيقة وجرب تاني.";
+  if (status === 429) return "جوجل رفضت الطلب (429): " + String(message || "").slice(0, 180);
   if (status === 400) return "جوجل رفضت الطلب: " + (message || "إعداد مش مدعوم على الموديل ده.");
   return message || "حصل خطأ.";
 }
@@ -869,8 +869,8 @@ async function ttsBlob(text) {
         return blob;
       } catch (e) {
         lastErr = e;
-        if (e && e.status === 429 && tries < 2) {
-          await sleep(5000 * (tries + 1));   // المفتاح زحم: نستنى ونحاول تاني
+        if (e && e.status === 429 && tries < 1) {
+          await sleep(3000);   // المفتاح زحم: نستنى ونحاول تاني مرة واحدة
           continue;
         }
         break;
