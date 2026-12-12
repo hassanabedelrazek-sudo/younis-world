@@ -1,4 +1,4 @@
-const CACHE = "younis-v12";
+const CACHE = "younis-v13";
 const FILES = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {
