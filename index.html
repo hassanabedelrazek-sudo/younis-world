@@ -253,7 +253,7 @@ const MAX_IMAGE_SIDE_CAM = 640;   // لصور الكاميرا: أسرع بكت�
 const MAX_ITEMS = 40;
 const SHOW_EMOJI = false;         // الإيموجي مش دقيق، فمقفول. خليها true لو عايزه
 const STORAGE_KEY = "younis_gemini_api_key";
-const AUDIO_CACHE_KEY = "younis_audio_cache_v1";
+const AUDIO_CACHE_KEY = "younis_audio_cache_v2";
 const CARD_CACHE_KEY = "younis_card_cache_v1";
 const THINKING_KEY = "younis_thinking_ok";
 const WARMUP_WORKERS = 3;
@@ -703,7 +703,7 @@ function stopCurrentAudio() {
   currentButton = null;
 }
 
-const TTS_STYLE = "Read this like a warm, gentle American preschool teacher talking to a three-year-old. General American accent. Speak slowly and clearly, and leave a short pause between each repetition.";
+const TTS_STYLE = "Warm, gentle American preschool teacher talking to a three-year-old who is learning to pronounce words. Speak slowly and clearly, with precise and crisp articulation and clear separation between sounds, a short natural pause between each repetition, and a kind encouraging tone. General American accent.";
 
 function base64ToBytes(b64) {
   const binary = atob(b64);
@@ -755,27 +755,40 @@ async function ttsInteractions(apiKey, model, spokenText) {
 
 async function ttsGenerateContent(apiKey, model, spokenText) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: spokenText }] }],
-      generationConfig: {
-        responseModalities: ["AUDIO"],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } }
-      }
-    })
+
+  const buildBody = (withStyle) => ({
+    contents: [{
+      role: "user",
+      parts: [withStyle
+        ? { text: spokenText, speechMetadata: { style: TTS_STYLE } }
+        : { text: spokenText }]
+    }],
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: TTS_VOICE } } }
+    }
   });
 
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(friendlyError(response.status, data.error?.message || data.message));
-
-  const parts = data.candidates?.[0]?.content?.parts || [];
-  for (const part of parts) {
-    const b64 = part.inlineData?.data || part.inline_data?.data;
-    if (b64) return audioBlobFromBase64(b64);
+  let lastErr = null;
+  for (const withStyle of [true, false]) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildBody(withStyle))
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      lastErr = new Error(friendlyError(response.status, data.error?.message || data.message));
+      continue;
+    }
+    const parts = data.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      const b64 = part.inlineData?.data || part.inline_data?.data;
+      if (b64) return audioBlobFromBase64(b64);
+    }
+    lastErr = new Error("ملقيناش صوت.");
   }
-  throw new Error("ملقيناش صوت.");
+  throw lastErr || new Error("ملقيناش صوت.");
 }
 
 async function generateTeacherVoice(word) {
