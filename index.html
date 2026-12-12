@@ -173,6 +173,12 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 footer { text-align: center; color: #8a829f; font-size: 12px; padding: 20px; }
 
 @media(max-width:360px) { .cards { grid-template-columns: 1fr; } }
+.game-choices { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin-top: 12px; }
+.game-choice { padding: 6px; border: 2px solid #e6e1ff; border-radius: 16px; background: #fff; cursor: pointer; }
+.game-choice img { width: 100%; height: 92px; object-fit: contain; display: block; border-radius: 10px; }
+.game-choice.right { border-color: #34c759; box-shadow: 0 0 0 4px rgba(52,199,89,.18); }
+.game-choice.wrong { opacity: .3; }
+.game-prompt { font-weight: 700; font-size: 1.05rem; margin: 10px 0; text-align: center; }
 </style>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -224,6 +230,14 @@ footer { text-align: center; color: #8a829f; font-size: 12px; padding: 20px; }
   <div id="cards" class="cards">
     <p>اختار بطاقة علشان نطلع الكلمات اللي فيها.</p>
   </div>
+</section>
+
+<section class="panel" id="gamePanel" hidden>
+  <h3>🎮 لعبة «فين؟»</h3>
+  <div class="hint" id="gameScore">⭐ 0</div>
+  <div class="game-prompt" id="gamePrompt"></div>
+  <div class="game-choices" id="gameChoices"></div>
+  <button class="primary" id="gameStart" type="button">▶️ ابدأ اللعب</button>
 </section>
 
 </main>
@@ -820,19 +834,14 @@ function runTtsAttempt(attempt, apiKey, spokenText) {
     : runTtsGenerate(attempt, apiKey, spokenText);
 }
 
-async function generateTeacherVoice(word, sound) {
+async function ttsBlob(text) {
   const apiKey = getKey();
   if (!apiKey) throw new Error("أدخل مفتاح Gemini API أولاً.");
-
-  const lead = (sound || "").trim();
-  const spokenText = lead
-    ? `${lead}... ${word}... ${word}... ${word}.`
-    : `${word}... ${word}... ${word}.`;
 
   const known = loadTtsChoice();
   if (known >= 0) {
     try {
-      return await runTtsAttempt(TTS_ATTEMPTS[known], apiKey, spokenText);
+      return await runTtsAttempt(TTS_ATTEMPTS[known], apiKey, text);
     } catch (e) {
       clearTtsChoice();
     }
@@ -841,12 +850,20 @@ async function generateTeacherVoice(word, sound) {
   let lastErr = null;
   for (let i = 0; i < TTS_ATTEMPTS.length; i++) {
     try {
-      const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, spokenText);
+      const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, text);
       saveTtsChoice(i);
       return blob;
     } catch (e) { lastErr = e; }
   }
   throw lastErr || new Error("صوت Gemini مش راضي يشتغل.");
+}
+
+async function generateTeacherVoice(word, sound) {
+  const lead = (sound || "").trim();
+  const spokenText = lead
+    ? `${lead}... ${word}... ${word}... ${word}.`
+    : `${word}... ${word}... ${word}.`;
+  return ttsBlob(spokenText);
 }
 
 function pickEnglishVoice() {
@@ -1038,6 +1055,7 @@ async function renderCards(items) {
     const thumbSrc = sourceImg && Array.isArray(item.box_2d)
       ? cropThumb(sourceImg, item.box_2d)
       : "";
+    item.__thumb = thumbSrc || "";
 
     if (thumbSrc) {
       withThumb++;
@@ -1075,8 +1093,126 @@ async function renderCards(items) {
     cards.append(card);
   });
 
+  setGameItems(items);
+
   return withThumb;
 }
+
+/* ---------- لعبة «فين؟» ---------- */
+const gamePanel = document.getElementById("gamePanel");
+const gameChoices = document.getElementById("gameChoices");
+const gamePrompt = document.getElementById("gamePrompt");
+const gameScoreEl = document.getElementById("gameScore");
+const gameStartBtn = document.getElementById("gameStart");
+
+const GAME_ROUNDS = 5;
+let currentItems = [];
+let gamePool = [];
+let gameRound = 0;
+let gameStars = 0;
+let gameTarget = null;
+let gameLocked = false;
+const phraseCache = new Map();
+
+function setGameItems(items) {
+  currentItems = items || [];
+  gamePool = currentItems.filter(it => it && it.english && it.__thumb);
+  gamePanel.hidden = gamePool.length < 3;
+}
+
+function shuffleArr(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+
+async function playPhrase(text) {
+  const key = String(text || "").trim();
+  if (!key) return;
+  try {
+    let url = phraseCache.get(key);
+    if (!url) {
+      const blob = await ttsBlob(key);
+      url = URL.createObjectURL(blob);
+      phraseCache.set(key, url);
+    }
+    stopCurrentAudio();
+    const audio = new Audio(url);
+    currentAudio = audio;
+    await audio.play();
+  } catch (e) {
+    // لو الصوت مش راضي يشتغل، اللعبة تكمل من غير صوت
+  }
+}
+
+function updateScore() {
+  gameScoreEl.textContent = "⭐ " + gameStars;
+}
+
+async function startGame() {
+  gamePool = currentItems.filter(it => it && it.english && it.__thumb);
+  if (gamePool.length < 3) {
+    gamePrompt.textContent = "محتاجين ٣ كلمات على الأقل فيهم صور.";
+    return;
+  }
+  gameRound = 0;
+  gameStars = 0;
+  updateScore();
+  gameStartBtn.hidden = true;
+  await nextRound();
+}
+
+async function nextRound() {
+  if (gameRound >= GAME_ROUNDS) return endGame();
+  gameRound++;
+  gameLocked = false;
+  gameChoices.replaceChildren();
+
+  const picks = shuffleArr(gamePool).slice(0, 3);
+  gameTarget = picks[Math.floor(Math.random() * picks.length)];
+  gamePrompt.textContent = "فين الـ " + gameTarget.english + "؟";
+
+  picks.forEach(it => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "game-choice";
+    const img = document.createElement("img");
+    img.src = it.__thumb;
+    img.alt = "";
+    btn.append(img);
+    btn.addEventListener("click", () => { pickChoice(btn, it); });
+    gameChoices.append(btn);
+  });
+
+  await playPhrase("Where is the " + gameTarget.english + "?");
+}
+
+async function pickChoice(btn, it) {
+  if (gameLocked) return;
+  if (it === gameTarget) {
+    gameLocked = true;
+    btn.classList.add("right");
+    gameStars++;
+    updateScore();
+    await playPhrase("Yes! Well done!");
+    setTimeout(() => { nextRound(); }, 700);
+  } else {
+    btn.classList.add("wrong");
+    btn.disabled = true;
+  }
+}
+
+async function endGame() {
+  gamePrompt.textContent = "خلصت اللعبة! جمعت " + gameStars + " من " + GAME_ROUNDS + " ⭐";
+  gameStartBtn.hidden = false;
+  gameStartBtn.textContent = "🔁 العب تاني";
+  await playPhrase("Great job! You got " + gameStars + " stars.");
+}
+
+gameStartBtn.addEventListener("click", () => { startGame(); });
 
 // تحميل أصوات المتصفح بدري
 if ("speechSynthesis" in window) {
