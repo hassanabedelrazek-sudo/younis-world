@@ -237,6 +237,7 @@ footer { text-align: center; color: #8a829f; font-size: 12px; padding: 20px; }
   <div class="hint" id="gameScore">⭐ 0</div>
   <div class="game-prompt" id="gamePrompt"></div>
   <div class="game-choices" id="gameChoices"></div>
+  <div class="hint" id="gameNote"></div>
   <button class="primary" id="gameStart" type="button">▶️ ابدأ اللعب</button>
 </section>
 
@@ -1104,6 +1105,7 @@ const gameChoices = document.getElementById("gameChoices");
 const gamePrompt = document.getElementById("gamePrompt");
 const gameScoreEl = document.getElementById("gameScore");
 const gameStartBtn = document.getElementById("gameStart");
+const gameNote = document.getElementById("gameNote");
 
 const GAME_ROUNDS = 5;
 let currentItems = [];
@@ -1113,6 +1115,15 @@ let gameStars = 0;
 let gameTarget = null;
 let gameLocked = false;
 const phraseCache = new Map();
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=";
+let gameAudioEl = null;
+let lastPhraseError = "";
+
+function unlockGameAudio() {
+  if (gameAudioEl) return;
+  gameAudioEl = new Audio(SILENT_WAV);
+  gameAudioEl.play().catch(() => {});
+}
 
 function setGameItems(items) {
   currentItems = items || [];
@@ -1139,6 +1150,7 @@ async function getPhraseUrl(text) {
     phraseCache.set(key, url);
     return url;
   } catch (e) {
+    lastPhraseError = (e && e.message) ? String(e.message) : "خطأ غير معروف";
     return null;
   }
 }
@@ -1146,12 +1158,12 @@ async function getPhraseUrl(text) {
 async function playUrl(url) {
   if (!url) return;
   try {
-    stopCurrentAudio();
-    const audio = new Audio(url);
-    currentAudio = audio;
-    await audio.play();
+    if (!gameAudioEl) gameAudioEl = new Audio();
+    gameAudioEl.pause();
+    gameAudioEl.src = url;
+    await gameAudioEl.play();
   } catch (e) {
-    // لو التشغيل اترفض نكمل من غيره
+    lastPhraseError = "التشغيل اترفض: " + ((e && e.message) ? e.message : "خطأ");
   }
 }
 
@@ -1174,6 +1186,8 @@ async function startGame() {
   gameStars = 0;
   updateScore();
   gameStartBtn.hidden = true;
+  unlockGameAudio();
+  gameNote.textContent = "";
   getPhraseUrl("Yes! Well done!");   // نجهّز صوت المدح في الخلفية
   await nextRound();
 }
@@ -1190,7 +1204,9 @@ async function nextRound() {
   const question = "Where is the " + gameTarget.english + "?";
 
   // نجهّز الصوت الأول، وبعدها نطلّع الصور — عشان الصوت والصورة يبقوا مع بعض
+  lastPhraseError = "";
   const questionUrl = await getPhraseUrl(question);
+  gameNote.textContent = questionUrl ? "" : "⚠️ الصوت مش راضي يشتغل: " + lastPhraseError;
 
   gamePrompt.textContent = "فين الـ " + gameTarget.english + "؟";
   picks.forEach(it => {
