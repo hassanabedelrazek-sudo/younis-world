@@ -847,32 +847,41 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
+let ttsCooldownUntil = 0;   // لو المفتاح خلص حدّه، منحاولش لمدة ١٠ دقايق
+
 async function ttsBlob(text) {
   const apiKey = getKey();
   if (!apiKey) throw new Error("أدخل مفتاح Gemini API أولاً.");
+
+  if (Date.now() < ttsCooldownUntil) {
+    const cool = new Error("جوجل رفضت الطلب (429): المفتاح خلص حدّه مؤقتًا. هستخدم صوت التليفون.");
+    cool.status = 429;
+    throw cool;
+  }
 
   const known = loadTtsChoice();
   if (known >= 0) {
     try {
       return await runTtsAttempt(TTS_ATTEMPTS[known], apiKey, text);
     } catch (e) {
+      if (e && e.status === 429) {
+        ttsCooldownUntil = Date.now() + 10 * 60 * 1000;
+        throw e;
+      }
       clearTtsChoice();
     }
   }
 
   let lastErr = null;
   for (let i = 0; i < TTS_ATTEMPTS.length; i++) {
-    for (let tries = 0; tries < 3; tries++) {
-      try {
-        const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, text);
-        saveTtsChoice(i);
-        return blob;
-      } catch (e) {
-        lastErr = e;
-        if (e && e.status === 429 && tries < 1) {
-          await sleep(3000);   // المفتاح زحم: نستنى ونحاول تاني مرة واحدة
-          continue;
-        }
+    try {
+      const blob = await runTtsAttempt(TTS_ATTEMPTS[i], apiKey, text);
+      saveTtsChoice(i);
+      return blob;
+    } catch (e) {
+      lastErr = e;
+      if (e && e.status === 429) {
+        ttsCooldownUntil = Date.now() + 10 * 60 * 1000;
         break;
       }
     }
@@ -1225,14 +1234,7 @@ async function nextRound() {
   const question = "Where is the " + gameTarget.english + "?";
 
   // نجهّز الصوت الأول، وبعدها نطلّع الصور — عشان الصوت والصورة يبقوا مع بعض
-  lastPhraseError = "";
-  let questionUrl = await getPhraseUrl(question);
-  if (!questionUrl) {
-    // لو صوت السؤال ما جاهزش، نشغّل صوت الكلمة نفسها (نفس الصوت المحفوظ بتاع البطاقة)
-    try { questionUrl = await getAudioUrl(gameTarget.english, gameTarget.sound); } catch (e) {}
-  }
-  gameNote.textContent = questionUrl ? "" : "⚠️ الصوت مش راضي يشتغل: " + lastPhraseError;
-
+  gameNote.textContent = "";
   gamePrompt.textContent = "فين الـ " + gameTarget.english + "؟";
   picks.forEach(it => {
     const btn = document.createElement("button");
@@ -1246,7 +1248,19 @@ async function nextRound() {
     gameChoices.append(btn);
   });
 
-  playUrl(questionUrl);
+  // الصوت بييجي بعد ما الصور تظهر، عشان اللعبة ما تتعلقش لو النت أو المفتاح زحم
+  (async () => {
+    lastPhraseError = "";
+    let questionUrl = await getPhraseUrl(question);
+    if (!questionUrl) {
+      try { questionUrl = await getAudioUrl(gameTarget.english, gameTarget.sound); } catch (e) {}
+    }
+    if (questionUrl) {
+      playUrl(questionUrl);
+    } else {
+      gameNote.textContent = "⚠️ الصوت مش راضي يشتغل: " + lastPhraseError;
+    }
+  })();
 }
 
 async function pickChoice(btn, it) {
